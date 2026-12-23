@@ -1,0 +1,6 @@
+# only what web.Dockerfile copies (keeps gigabytes of map data out of the build context)
+*
+!Caddyfile
+!site
+site/data/*
+!site/data/.keep

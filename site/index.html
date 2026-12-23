@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>US Daily Tide</title>
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.1/dist/maplibre-gl.css">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@300;500&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: night-desk data graphic. IDEA: a tide chart for a country - people flow to job centres by day and home at night.
+   PICTURE: full-screen 3D map; H3 hex mountains and two-lane roads that swell with each hour's traffic.
+   COLOUR/TYPE: plum-black ground, rose = arriving/inbound, dusk violet = leaving/outbound, amber = peak; Inter Tight + Inter.
+   LAYOUT: map fills the screen, clock and title top-left, figures top-right, controls in a bottom bar. */
+:root{color-scheme:dark;--bg:#1a0f1f;--panel:rgba(26,15,31,.86);--ink:#f6eef7;--mute:#b9a9c4;--rose:#ff8fa3;--dusk:#8f7aa8;--amber:#ffc46b;--line:#3a2a42}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif;overflow:hidden}
+#map{position:absolute;inset:0}
+.panel{position:absolute;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px 16px;backdrop-filter:blur(6px)}
+.hud{left:16px;top:16px;max-width:min(420px,calc(100% - 32px))}
+.hud h1{font:300 clamp(22px,3vw,34px)/1.05 "Inter Tight",Inter,sans-serif;margin:0;text-wrap:balance}
+.clock{font:300 clamp(40px,6vw,72px)/1 "Inter Tight",sans-serif;margin-top:6px;white-space:nowrap}
+.phase{color:var(--rose);font-weight:600;font-size:14px}
+.figs{right:64px;top:16px;text-align:right;display:grid;gap:8px}
+.figs b{display:block;font:500 clamp(18px,2.4vw,26px)/1.1 "Inter Tight",sans-serif;white-space:nowrap}
+.figs span{font-size:12px;color:var(--mute)}
+.bar{left:16px;right:16px;bottom:44px;display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center}
+button,select{font:600 14px Inter,sans-serif;min-height:40px;padding:0 16px;border-radius:20px;border:1px solid var(--line);background:#2a1a31;color:var(--ink);cursor:pointer}
+button[aria-pressed=true]{background:var(--rose);color:#1a0f1f;border-color:var(--rose)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+input[type=range]{flex:1 1 240px;accent-color:var(--rose);height:40px}
+.tog label{display:inline-flex;align-items:center;gap:6px;min-height:40px;margin-right:10px;cursor:pointer;font-size:14px}
+.tog input{width:17px;height:17px;accent-color:var(--rose)}
+.legend{font-size:12px;color:var(--mute)}
+.sw{display:inline-block;width:18px;height:6px;border-radius:3px;vertical-align:middle;margin:0 4px 0 10px}
+#info{left:16px;bottom:124px;max-width:440px;display:none;font-size:13px;color:var(--mute)}
+#info.open{display:block}
+#info b{color:var(--ink)}
+#status{left:50%;top:50%;transform:translate(-50%,-50%);display:none}
+.maplibregl-popup-content{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:10px;font:13px/1.45 Inter,sans-serif}
+.maplibregl-popup-tip{display:none}
+.maplibregl-ctrl-attrib{background:rgba(26,15,31,.7)!important;color:var(--mute)}
+.maplibregl-ctrl-attrib *{color:var(--mute)!important}
+@media(max-width:700px){.figs{left:16px;right:auto;top:176px;text-align:left}.legend{display:none}.bar{bottom:84px}#info{top:176px;bottom:auto;z-index:1}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<div id="map" role="application" aria-label="3D map of daily population and traffic flows across the United States"></div>
+
+<div class="panel hud">
+  <h1>The country moves to work at 8 and home at 5</h1>
+  <div class="clock" id="clock">7:45 am</div>
+  <div class="phase" id="phase">Morning inflow</div>
+</div>
+
+<div class="panel figs" aria-live="polite">
+  <div><b id="fView">–</b><span>people in view now</span></div>
+  <div><b id="fShift">–</b><span>moved from home hexes to job hexes</span></div>
+</div>
+
+<div class="panel" id="status"></div>
+
+<div class="panel" id="info">
+  <p style="margin-top:0"><b>Mountains</b>: Census LODES home (RAC) and job (WAC) counts per block, summed into H3 hexes. Residents = resident workers × that county's people per worker (Census 2024 county estimates). By day up to 75% of workers (25% weekends) sit in their job hex: <code>pop = residents + f(t)·(jobs − workers)</code>. Height is density<sup>0.75</sup>.</p>
+  <p><b>Roads</b>: FHWA HPMS 2024 interstates through minor arterials. Width is vehicles/hour per direction: AADT spread over the day so the peak hour equals the road's K factor, split by its D factor. The lane heading toward the nearest job hub carries the morning peak.</p>
+  <p style="margin-bottom:0"><b>Assumed</b>: peak times (about 8 am and 5 pm), that mornings run toward job hubs, and one commute rate everywhere. Data: <span id="vintage">loading…</span></p>
+</div>
+
+<div class="panel bar">
+  <button id="play" aria-pressed="true">Pause</button>
+  <input id="slider" type="range" min="0" max="24" step="0.05" value="7.75" aria-label="Hour of day">
+  <span role="group" aria-label="Speed">
+    <button data-speed="0.4" aria-pressed="false">Slow</button>
+    <button data-speed="1" aria-pressed="true">1×</button>
+    <button data-speed="3" aria-pressed="false">3×</button>
+  </span>
+  <select id="day" aria-label="Day type"><option value="wk">Weekday</option><option value="we">Weekend</option></select>
+  <span class="tog">
+    <label><input type="checkbox" id="tHex" checked>Mountains</label>
+    <label><input type="checkbox" id="tRoad" checked>Roads</label>
+  </span>
+  <button id="about" aria-expanded="false">How it works</button>
+  <span class="legend"><span class="sw" style="background:var(--rose)"></span>gaining / inbound<span class="sw" style="background:var(--dusk)"></span>losing / outbound<span class="sw" style="background:var(--amber)"></span>job centre</span>
+</div>
+
+<script src="https://unpkg.com/maplibre-gl@5.24.1/dist/maplibre-gl.js"></script>
+<script src="https://unpkg.com/pmtiles@4.5.0/dist/pmtiles.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const DEV = new URLSearchParams(location.search).has("geojson"); // test mode: read data/dev/*.geojson instead of PMTiles
+const RES = [4, 5, 6, 7, 8];
+const ZOOMS = {4: [0, 4], 5: [4, 6], 6: [6, 8], 7: [8, 10], 8: [10, 24]};
+const AREA = {4: 1770.348, 5: 252.904, 6: 36.129, 7: 5.161, 8: 0.737};
+const HMULT = Object.fromEntries(RES.map(r => [r, 2.5 * (AREA[r] / AREA[8]) ** 0.72]));
+
+// ---- time model: must match pipeline/build.py (BASE, PEAKS) ----
+const gauss = (x, m, s) => Math.exp(-((x - m) ** 2) / (2 * s * s));
+const sig = x => 1 / (1 + Math.exp(-x));
+const DAY = {
+  wk: {c: 0.75, am: 7.6, pm: 17.1, scale: 1, AM: t => gauss(t, 7.9, 0.9), PM: t => gauss(t, 17.3, 1.1), dir: 1},
+  we: {c: 0.25, am: 10.5, pm: 16.5, scale: 0.8, AM: t => 0.35 * gauss(t, 11, 2), PM: t => 0.35 * gauss(t, 16, 2), dir: 0}
+};
+let D = DAY.wk;
+const base = t => 0.15 + 0.6 * gauss(t, 13.5, 4);
+const atWork = t => sig((t - D.am) / 0.6) - sig((t - D.pm) / 0.9);
+
+// ---- paint expressions, rebuilt with the hour baked in as literals ----
+const pop = F => ["max", 0, ["+", ["get", "h"], ["*", F, ["-", ["get", "w"], ["get", "wk"]]]]];
+const hexHeight = (r, F) => ["*", HMULT[r], ["^", ["/", pop(F), ["get", "a"]], 0.75]];
+const hexColor = F => ["interpolate", ["linear"], ["/", ["-", pop(F), ["get", "h"]], ["max", ["get", "h"], ["*", 300, ["get", "a"]]]],
+  -0.6, "#8f7aa8", -0.15, "#b6a3c9", 0, "#cdbed7", 0.4, "#ff8fa3", 1.2, "#ffb07a", 2.5, "#ffc46b"];
+const vph = (B, P, Q, sgn) => ["*", ["+", ["*", ["get", "a0"], B], ["*", ["get", "a1"], P]], ["+", 0.5, ["*", sgn * D.dir, ["get", "g"], Q]]];
+const roadW = (v, k) => ["interpolate", ["exponential", 1.5], ["zoom"],
+  3, ["*", 0.22 * k, ["+", 0.3, ["/", v, 900]]], 8, ["*", 0.6 * k, ["+", 0.3, ["/", v, 900]]], 13, ["*", 1.5 * k, ["+", 0.3, ["/", v, 900]]]];
+const roadColor = (Q, sgn) => ["interpolate", ["linear"], ["*", sgn * D.dir, ["get", "g"], Q], -0.1, "#8f7aa8", 0, "#ffd6aa", 0.1, "#ff8fa3"];
+
+// ---- map ----
+const DARK = "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json";
+const BLANK = {version: 8, glyphs: "https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf",
+  sources: {}, layers: [{id: "bg", type: "background", paint: {"background-color": "#1a0f1f"}}]};
+const link = (href, text) => `<a href="${href}" target="_blank" rel="noopener">${text}</a>`;
+const ATTRIBUTION = [
+  link("https://lehd.ces.census.gov/data/", "U.S. Census Bureau LEHD LODES 8"),
+  link("https://www.census.gov/programs-surveys/popest.html", "Census population estimates 2024"),
+  link("https://geodata.bts.gov/datasets/5e6a977c2d7c4ec1bdc82e684d3384f2/about", "FHWA HPMS 2024 (BTS NTAD)"),
+  "© " + link("https://www.openstreetmap.org/copyright", "OpenStreetMap") + " contributors",
+  "© " + link("https://carto.com/attributions", "CARTO")
+].join(" · ");
+const NO_DATA = "No map data yet. Run the data pipeline (see README), then reload.";
+let noData = false;
+const protocol = new pmtiles.Protocol();
+maplibregl.addProtocol("pmtiles", protocol.tile);
+
+const status = msg => { $("status").style.display = msg ? "block" : "none"; $("status").textContent = msg || ""; };
+status("Loading map…");
+
+fetch(DARK).then(r => r.ok ? r.json() : BLANK).catch(() => BLANK).then(style => {
+  const map = new maplibregl.Map({container: "map", style, center: [-96, 38.5], zoom: 3.6, pitch: 50, bearing: -10, maxPitch: 75,
+    attributionControl: {compact: true, customAttribution: ATTRIBUTION}});
+  map.addControl(new maplibregl.NavigationControl({visualizePitch: true}), "top-right");
+  window.__map = map;
+
+  map.on("load", () => {
+    const before = (map.getStyle().layers.find(l => l.type === "symbol") || {}).id;
+    if (DEV) {
+      RES.forEach(r => map.addSource("h" + r, {type: "geojson", data: `data/dev/h${r}.geojson`}));
+      map.addSource("roads", {type: "geojson", data: "data/dev/roads.geojson"});
+    } else {
+      map.addSource("hex", {type: "vector", url: "pmtiles://" + new URL("data/hex.pmtiles", location.href)});
+      map.addSource("roads", {type: "vector", url: "pmtiles://" + new URL("data/roads.pmtiles", location.href)});
+    }
+    const src = r => DEV ? {source: "h" + r} : {source: "hex", "source-layer": "h" + r};
+    const rsrc = DEV ? {source: "roads"} : {source: "roads", "source-layer": "roads"};
+    RES.forEach(r => map.addLayer({id: "hex" + r, type: "fill-extrusion", ...src(r), minzoom: ZOOMS[r][0], maxzoom: ZOOMS[r][1],
+      paint: {"fill-extrusion-opacity": 0.92, "fill-extrusion-vertical-gradient": true}}, before));
+    for (const [id, sgn] of [["roadF", 1], ["roadB", -1]])
+      map.addLayer({id, type: "line", ...rsrc, layout: {"line-cap": "round", "line-join": "round"}, paint: {"line-opacity": 0.9}}, before);
+    status(noData ? NO_DATA : "");
+    paint(true);
+    requestAnimationFrame(tick);
+    map.on("moveend", () => count(true));
+  });
+
+  // ---- animation ----
+  let t = +$("slider").value, playing = !matchMedia("(prefers-reduced-motion: reduce)").matches, speed = 1, last = performance.now(), painted = -1, counted = 0;
+  const fmt = h => { const H = Math.floor(h) % 24, M = Math.floor((h % 1) * 60); return `${H % 12 || 12}:${String(M).padStart(2, "0")} ${H < 12 ? "am" : "pm"}`; };
+  const phaseOf = h => { const am = D.AM(h), pm = D.PM(h);
+    if (am > 0.5) return D === DAY.we ? "Late-morning errands" : "Morning inflow";
+    if (pm > 0.5) return D === DAY.we ? "Afternoon outings" : "Evening outflow";
+    if (atWork(h) > 0.6) return "Working day: job centres at full height";
+    if (h < 5 || h > 22) return "Night: everyone home";
+    return h < 12 ? "Waking up" : "Settling back home"; };
+
+  function paint(force) {
+    if (!map.getLayer("hex4")) return;
+    if (!force && Math.abs(t - painted) < 0.04) return;
+    painted = t;
+    const F = D.c * atWork(t), B = base(t) * D.scale, P = (D.AM(t) + D.PM(t)) * D.scale, Q = DAY.wk.AM(t) - DAY.wk.PM(t);
+    RES.forEach(r => { map.setPaintProperty("hex" + r, "fill-extrusion-height", hexHeight(r, F)); map.setPaintProperty("hex" + r, "fill-extrusion-color", hexColor(F)); });
+    for (const [id, sgn] of [["roadF", 1], ["roadB", -1]]) {
+      const v = vph(B, P, Q, sgn);
+      map.setPaintProperty(id, "line-width", roadW(v, 1));
+      map.setPaintProperty(id, "line-offset", roadW(v, 0.5 * sgn));
+      map.setPaintProperty(id, "line-color", roadColor(Q, sgn));
+    }
+  }
+  function count(force) {
+    const now = performance.now();
+    if (!force && now - counted < 600) return;
+    counted = now;
+    const F = D.c * atWork(t), seen = new Set(); let total = 0, moved = 0;
+    const layers = RES.map(r => "hex" + r).filter(id => map.getLayer(id));
+    for (const f of map.queryRenderedFeatures({layers})) {
+      const p = f.properties; if (seen.has(p.id)) continue; seen.add(p.id);
+      total += Math.max(0, p.h + F * (p.w - p.wk)); moved += F * p.wk;
+    }
+    $("fView").textContent = total ? fmtN(total) : "–";
+    $("fShift").textContent = total ? fmtN(moved) : "–";
+  }
+  const fmtN = n => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3).toLocaleString() + "k" : Math.round(n).toString();
+  function tick(now) {
+    const dt = Math.min(0.1, (now - last) / 1000); last = now;
+    if (playing) t = (t + dt * speed * 0.4) % 24;
+    $("clock").textContent = fmt(t); $("phase").textContent = phaseOf(t); $("slider").value = t;
+    paint(false); count(false);
+    requestAnimationFrame(tick);
+  }
+  if (!playing) { $("play").textContent = "Play"; $("play").setAttribute("aria-pressed", "false"); }
+
+  // ---- popups ----
+  const pop1 = new maplibregl.Popup({closeButton: false, maxWidth: "280px"});
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+  map.on("click", e => {
+    const layers = ["roadF", "roadB", ...RES.map(r => "hex" + r)].filter(id => map.getLayer(id));
+    const f = map.queryRenderedFeatures(e.point, {layers})[0];
+    if (!f) { pop1.remove(); return; }
+    const p = f.properties, F = D.c * atWork(t);
+    let html;
+    if (f.layer.id.startsWith("road")) {
+      const B = base(t) * D.scale, P = (D.AM(t) + D.PM(t)) * D.scale, Q = DAY.wk.AM(t) - DAY.wk.PM(t);
+      const tot = p.a0 * B + p.a1 * P, fw = tot * (0.5 + D.dir * p.g * Q), bw = tot * (0.5 - D.dir * p.g * Q);
+      html = `<b>${esc(p.n || "Road")}</b><br>HPMS 2024 AADT: ${(+p.aadt).toLocaleString()} vehicles/day<br>K ${(p.k * 100).toFixed(1)}% · D ${(p.d * 100).toFixed(0)}%<br>Now: ≈${Math.round(fw / 10) * 10} and ≈${Math.round(bw / 10) * 10} vehicles/hr by direction`;
+    } else {
+      const now = Math.max(0, p.h + F * (p.w - p.wk));
+      html = `<b>≈${Math.round(now).toLocaleString()} people here now</b><br>≈${(+p.h).toLocaleString()} residents · ${(+p.wk).toLocaleString()} resident workers<br>${(+p.w).toLocaleString()} jobs here (LODES)`;
+    }
+    pop1.setLngLat(e.lngLat).setHTML(html).addTo(map);
+  });
+  ["roadF", "roadB", ...RES.map(r => "hex" + r)].forEach(id => {
+    map.on("mouseenter", id, () => map.getCanvas().style.cursor = "pointer");
+    map.on("mouseleave", id, () => map.getCanvas().style.cursor = "");
+  });
+
+  // ---- controls ----
+  $("play").addEventListener("click", e => { playing = !playing; e.target.textContent = playing ? "Pause" : "Play"; e.target.setAttribute("aria-pressed", String(playing)); });
+  $("slider").addEventListener("input", e => { t = +e.target.value; paint(true); count(true); });
+  document.querySelectorAll("[data-speed]").forEach(b => b.addEventListener("click", () => {
+    speed = +b.dataset.speed; document.querySelectorAll("[data-speed]").forEach(x => x.setAttribute("aria-pressed", String(x === b))); }));
+  $("day").addEventListener("change", e => { D = DAY[e.target.value]; paint(true); count(true); });
+  $("tHex").addEventListener("change", e => RES.forEach(r => map.getLayer("hex" + r) && map.setLayoutProperty("hex" + r, "visibility", e.target.checked ? "visible" : "none")));
+  $("tRoad").addEventListener("change", e => ["roadF", "roadB"].forEach(id => map.getLayer(id) && map.setLayoutProperty(id, "visibility", e.target.checked ? "visible" : "none")));
+  $("about").addEventListener("click", e => { const o = $("info").classList.toggle("open"); e.target.setAttribute("aria-expanded", String(o)); });
+});
+
+fetch("data/meta.json").then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(m => {
+  const ys = Object.values(m.years || {}).map(y => y.rac);
+  const yr = ys.length ? (Math.min(...ys) === Math.max(...ys) ? Math.max(...ys) : `${Math.min(...ys)}–${Math.max(...ys)}`) : "?";
+  $("vintage").textContent = `LODES ${yr} for ${Object.keys(m.years || {}).length} states, ${(m.segments || 0).toLocaleString()} HPMS road segments, built ${m.built}.`;
+}).catch(() => {
+  $("vintage").textContent = "meta.json not found (run the pipeline).";
+  if (!DEV) { noData = true; if (window.__map && window.__map.loaded()) status(NO_DATA); }
+});
+}
+</script>
+</body>
+</html>

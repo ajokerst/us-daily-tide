@@ -1,0 +1,11 @@
+:80 {
+	root * /srv
+	# compress everything except PMTiles (compression would break their range requests)
+	@compressible not path *.pmtiles
+	encode @compressible gzip
+	# PMTiles are read with HTTP range requests, which file_server supports out of the box
+	@pmtiles path *.pmtiles
+	header @pmtiles Cache-Control "public, max-age=86400"
+	header @pmtiles Access-Control-Allow-Origin "*"
+	file_server
+}

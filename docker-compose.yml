@@ -1,0 +1,43 @@
+name: us-daily-tide
+
+services:
+  # One-shot data build; "docker compose up" never starts it. Run it by hand:
+  #   docker compose run --rm --build pipeline --states oh   (one state)
+  #   docker compose run --rm --build pipeline               (all states)
+  pipeline:
+    build: ./pipeline
+    volumes:
+      - ${TIDE_DATA:-./tide-data}/data:/data    # downloads + intermediate files
+      - ${TIDE_DATA:-./tide-data}/tiles:/out    # hex.pmtiles, roads.pmtiles, meta.json
+    profiles: ["build"]
+
+  web:
+    build:
+      context: .
+      dockerfile: web.Dockerfile
+    container_name: us-daily-tide-web
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${TIDE_PORT:-8203}:80"   # this computer only
+    volumes:
+      - ${TIDE_DATA:-./tide-data}/tiles:/srv/data:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # Optional Cloudflare Tunnel, off unless COMPOSE_PROFILES=tunnel is set in .env (with the token).
+  # In the Cloudflare dashboard, point the public hostname at http://web:80
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: us-daily-tide-tunnel
+    command: tunnel --no-autoupdate --protocol http2 run
+    environment:
+      - TUNNEL_TOKEN=${TIDE_TUNNEL_TOKEN:-}
+    restart: unless-stopped
+    depends_on:
+      web:
+        condition: service_healthy
+    profiles: ["tunnel"]
