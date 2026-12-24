@@ -4,6 +4,10 @@ A 3D map of where people are across the United States over a 24-hour day, built 
 
 This is a model for visualisation, not a measurement. See "Known limitations" before drawing conclusions from it.
 
+![Tall amber columns mark job centres at 1 pm, surrounded by lower purple hexagons where people live](docs/screenshots/map.png)
+
+**This city is invented** to show the page. The real map needs the data that the pipeline builds, and it also has a background map.
+
 ## What you see
 
 - **Mountains:** Census LODES 8 home (RAC) and job (WAC) counts for every block, summed into H3 hexagons at resolutions 4 to 8. Each zoom level shows a matching resolution. Resident workers are scaled to residents with each county's people-per-worker ratio from the Census 2024 county population estimates (the state's ratio where a county cannot be matched, as in Connecticut).
